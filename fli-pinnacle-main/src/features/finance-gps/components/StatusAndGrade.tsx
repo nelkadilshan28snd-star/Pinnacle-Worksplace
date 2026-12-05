@@ -1,5 +1,5 @@
 import React from 'react';
-import { ActivityStatus, RatingGrade } from '../types/gps';
+import { ActivityStatus, RiskLevel } from '../types/gps';
 
 export function StatusIndicator({ status }: { status: ActivityStatus }) {
   const styles: Record<ActivityStatus, string> = {
@@ -19,32 +19,29 @@ export function StatusIndicator({ status }: { status: ActivityStatus }) {
   );
 }
 
-export function GradeIndicator({
-  grade,
-  label,
+export function RiskIndicator({
+  riskLevel,
+  riskPct,
 }: {
-  grade: RatingGrade;
-  label?: string;
+  riskLevel: RiskLevel;
+  riskPct?: number;
 }) {
-  const styles: Record<RatingGrade, string> = {
-    'A+': 'bg-emerald-50 text-emerald-800 border-emerald-300',
-    A: 'bg-blue-50 text-blue-800 border-blue-200',
-    B: 'bg-amber-50 text-amber-800 border-amber-200',
-    C: 'bg-rose-50 text-rose-800 border-rose-200',
+  const styles: Record<RiskLevel, string> = {
+    'On Target': 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    'Low Risk': 'bg-teal-50 text-teal-800 border-teal-200',
+    'Moderate Risk': 'bg-amber-50 text-amber-800 border-amber-200',
+    'High Risk': 'bg-rose-50 text-rose-800 border-rose-200',
   };
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-semibold border rounded whitespace-nowrap ${styles[grade]}`}
+      className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs font-semibold border rounded whitespace-nowrap ${styles[riskLevel]}`}
     >
-      <span className="font-mono font-bold tabular-nums">{grade}</span>
-      {label && (
-        <>
-          <span aria-hidden="true" className="opacity-50">
-            ·
-          </span>
-          <span>{label}</span>
-        </>
+      <span>{riskLevel}</span>
+      {typeof riskPct === 'number' && riskPct > 0 && (
+        <span className="font-mono tabular-nums opacity-80">
+          ({riskPct}% gap)
+        </span>
       )}
     </span>
   );

@@ -371,6 +371,45 @@ export function sanitizeMonthEndItems(items, fallback = []) {
   }));
 }
 
+export const MAX_QUICK_LINKS = 100;
+
+export function sanitizeQuickLinks(links) {
+  const invalid = () => {
+    throw new Error('Quick links must be a valid list of up to 100 HTTP or HTTPS portals.');
+  };
+  if (!Array.isArray(links) || links.length > MAX_QUICK_LINKS) invalid();
+
+  const ids = new Set();
+  return links.map(link => {
+    if (!link || typeof link !== 'object' || Array.isArray(link)) invalid();
+    const { id, name, desc, url, tag } = link;
+    if (
+      typeof id !== 'string' || !id.trim() || id.trim().length > 120 ||
+      typeof name !== 'string' || !name.trim() || name.trim().length > 80 ||
+      typeof desc !== 'string' || !desc.trim() || desc.trim().length > 160 ||
+      typeof url !== 'string' || !url.trim() || url.trim().length > 2048 ||
+      typeof tag !== 'string' || !tag.trim() || tag.trim().length > 32 ||
+      ids.has(id.trim())
+    ) invalid();
+
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(url.trim());
+    } catch {
+      invalid();
+    }
+    if (!['http:', 'https:'].includes(parsedUrl.protocol) || !parsedUrl.hostname) invalid();
+    ids.add(id.trim());
+    return {
+      id: id.trim(),
+      name: name.trim(),
+      desc: desc.trim(),
+      url: parsedUrl.href,
+      tag: tag.trim()
+    };
+  });
+}
+
 export function sanitizeWidgetPreferences(actor, preferences) {
   const defaults = [
     'quick-links',

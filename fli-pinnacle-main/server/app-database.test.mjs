@@ -118,6 +118,50 @@ test('first sign-in requires a server-stored password change and new password su
   assert.equal(returningLogin.payload.mustChangePassword, false);
 });
 
+test('Pusher private channel authorization requires a signed-in session', async t => {
+  const keys = ['PUSHER_APP_ID', 'PUSHER_KEY', 'PUSHER_SECRET', 'PUSHER_CLUSTER'];
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  Object.assign(process.env, {
+    PUSHER_APP_ID: 'test-app',
+    PUSHER_KEY: 'test-key',
+    PUSHER_SECRET: 'test-secret',
+    PUSHER_CLUSTER: 'mt1'
+  });
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'fli-pusher-auth-'));
+  const app = await createTestServer(path.join(directory, 'pinnacle.sqlite'));
+  t.after(async () => {
+    await app.close();
+    await rm(directory, { recursive: true, force: true });
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  });
+
+  const login = await signIn(app.baseUrl, 'FLI-FIN-001');
+  const body = new URLSearchParams({
+    socket_id: '123.456',
+    channel_name: 'private-app-data'
+  });
+  const authorized = await fetch(`${app.baseUrl}/api/realtime/auth`, {
+    method: 'POST',
+    headers: {
+      Cookie: login.cookie,
+      'Content-Type': 'application/x-www-form-urlencoded'
+    },
+    body
+  });
+  assert.equal(authorized.status, 200);
+  assert.match((await authorized.json()).auth, /^test-key:[a-f0-9]{64}$/);
+
+  const unauthorized = await fetch(`${app.baseUrl}/api/realtime/auth`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body
+  });
+  assert.equal(unauthorized.status, 401);
+});
+
 test('application data is stored in SQLite and private petty cash is limited to Dinithi', async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'fli-app-data-'));
   const app = await createTestServer(path.join(directory, 'pinnacle.sqlite'));
@@ -154,6 +198,45 @@ test('application data is stored in SQLite and private petty cash is limited to 
   });
   assert.equal(unauthorizedGpsWrite.response.status, 403);
 
+  const unauthorizedGpsSettingsWrite = await request(app.baseUrl, '/api/app-data', {
+    method: 'PUT',
+    cookie: shaniLogin.cookie,
+    body: {
+      key: 'financeGpsSettings',
+      value: {
+        customEmployees: [],
+        customStrategies: { P1: [], P2: [], P3: [], P4: [] }
+      }
+    }
+  });
+  assert.equal(unauthorizedGpsSettingsWrite.response.status, 403);
+
+  const quickLinks = [{
+    id: 'operations',
+    name: 'Operations',
+    desc: 'Snap Operations portal',
+    url: 'https://operations.snap.lk/',
+    tag: 'Work'
+  }];
+  const quickLinksWrite = await request(app.baseUrl, '/api/app-data', {
+    method: 'PUT',
+    cookie: shaniLogin.cookie,
+    body: { key: 'quickLinks', value: quickLinks }
+  });
+  assert.equal(quickLinksWrite.response.status, 200);
+  const sharedQuickLinksForDinithi = await request(app.baseUrl, '/api/app-data', {
+    cookie: dinithiLogin.cookie
+  });
+  assert.deepEqual(sharedQuickLinksForDinithi.payload.values.quickLinks, quickLinks);
+  const invalidQuickLinksWrite = await request(app.baseUrl, '/api/app-data', {
+    method: 'PUT',
+    cookie: shaniLogin.cookie,
+    body: {
+      key: 'quickLinks',
+      value: [{ ...quickLinks[0], url: 'javascript:alert(1)' }]
+    }
+  });
+  assert.equal(invalidQuickLinksWrite.response.status, 400);
   const avatarUpdate = await request(app.baseUrl, '/api/app-data', {
     method: 'PUT',
     cookie: shaniLogin.cookie,
@@ -333,6 +416,57 @@ test('Super User can reset employee passwords and reset users must change them a
     body: { key: 'financeGpsActivities', value: [] }
   });
   assert.equal(gpsWrite.response.status, 200, JSON.stringify(gpsWrite.payload));
+
+  const gpsMonthlyWrite = await request(app.baseUrl, '/api/app-data', {
+    method: 'PUT',
+    cookie: superuser.cookie,
+    body: {
+      key: 'financeGpsMonthlyActivities',
+      value: [{
+        ref: '1.1.1',
+        p: 'P1',
+        strategy: 'Daily collection',
+        activity: 'Track collections',
+        owner: 'Kanishka',
+        freq: 'Daily',
+        due: '2027-03-31',
+        kpi: 'Collection ratio',
+        evidence: 'Daily report',
+        target: 70,
+        unit: '%',
+        calcMode: 'average',
+        dec: 65,
+        jan: null,
+        feb: null,
+        mar: null,
+        status: 'On track'
+      }]
+    }
+  });
+  assert.equal(gpsMonthlyWrite.response.status, 200, JSON.stringify(gpsMonthlyWrite.payload));
+
+  const invalidGpsMonthlyWrite = await request(app.baseUrl, '/api/app-data', {
+    method: 'PUT',
+    cookie: superuser.cookie,
+    body: {
+      key: 'financeGpsMonthlyActivities',
+      value: [{ ref: 'invalid', target: 'not-a-number' }]
+    }
+  });
+  assert.equal(invalidGpsMonthlyWrite.response.status, 400);
+
+  const gpsSettingsWrite = await request(app.baseUrl, '/api/app-data', {
+    method: 'PUT',
+    cookie: superuser.cookie,
+    body: {
+      key: 'financeGpsSettings',
+      value: {
+        customEmployees: ['Kanishka'],
+        customStrategies: { P1: [], P2: [], P3: [], P4: [] }
+      }
+    }
+  });
+  assert.equal(gpsSettingsWrite.response.status, 200, JSON.stringify(gpsSettingsWrite.payload));
 
   const monthEndWrite = await request(app.baseUrl, '/api/app-data', {
     method: 'PUT',

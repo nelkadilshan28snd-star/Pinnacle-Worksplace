@@ -14,9 +14,15 @@ export type FrequencyType =
   | 'One-off'
   | 'As per LRA schedule';
 
-export type RatingGrade = 'A+' | 'A' | 'B' | 'C';
+export type TargetUnit = '%' | 'LKR Mn' | 'Count';
 
-export type TabKey = 'dashboard' | 'master' | 'member' | 'reports';
+export type CalcMode = 'latest' | 'cumulative' | 'average';
+
+export type RiskLevel = 'On Target' | 'Low Risk' | 'Moderate Risk' | 'High Risk';
+
+export type TabKey = 'dashboard' | 'master' | 'reports';
+
+export type DashboardFocus = 'goal' | 'compliance' | 'scope';
 
 export interface GpsActivity {
   ref: string;
@@ -28,11 +34,14 @@ export interface GpsActivity {
   due: string;
   kpi: string;
   evidence: string;
-  verified: boolean;
-  evidenceRef: string;
+  target: number;
+  unit: TargetUnit;
+  calcMode: CalcMode;
+  dec: number | null;
+  jan: number | null;
+  feb: number | null;
+  mar: number | null;
   status: ActivityStatus;
-  q3: number;
-  q4: number;
 }
 
 export interface PriorityMeta {
@@ -42,23 +51,56 @@ export interface PriorityMeta {
   strategies: string[];
 }
 
-export interface MemberCompliance {
+export interface ActivityAnalysis {
+  achieved: number;
+  achievementPct: number;
+  clampedPct: number;
+  remaining: number;
+  riskPct: number;
+  riskLevel: RiskLevel;
+  isAchieved: boolean;
+  monthsEntered: number;
+}
+
+export interface StrategyOwnerSummary {
+  member: string;
+  activityCount: number;
+  avgAchievementPct: number;
+  achievedCount: number;
+  riskLevel: RiskLevel;
+}
+
+export interface StrategyAnalysis {
+  strategy: string;
+  priority: PriorityCode;
+  color: string;
+  activityCount: number;
+  achievedCount: number;
+  avgAchievementPct: number;
+  riskPct: number;
+  riskLevel: RiskLevel;
+  monthlyAverages: {
+    dec: number | null;
+    jan: number | null;
+    feb: number | null;
+    mar: number | null;
+  };
+  owners: StrategyOwnerSummary[];
+  activities: GpsActivity[];
+}
+
+export interface EmployeeAnalysis {
   member: string;
   total: number;
   daily: number;
   weekly: number;
   monthly: number;
   oneoff: number;
-  completed: number;
-  onTrack: number;
-  atRisk: number;
-  delayed: number;
-  notStarted: number;
-  avgStatusPoints: number;
-  avgProg: number;
-  evRate: number;
-  score: number;
-  grade: RatingGrade;
-  label: string;
+  achievedCount: number;
+  onTrackCount: number;
+  atRiskCount: number;
+  avgAchievementPct: number;
+  riskPct: number;
+  riskLevel: RiskLevel;
   rows: GpsActivity[];
 }

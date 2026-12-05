@@ -5,9 +5,15 @@ import {
   canManageMonthEndItems,
   sanitizeMonthEndItems,
   sanitizePettyCashState,
+  sanitizeQuickLinks,
   sanitizeWidgetPreferences,
   validateMonthEndTransition
 } from '../src/appSecurity.js';
+import {
+  authorizeAppDataChannel,
+  getPusherStatus,
+  publishAppDataUpdate
+} from './pusher-realtime.mjs';
 
 const SESSION_COOKIE = 'fli_session';
 const SESSION_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -18,16 +24,22 @@ const APP_DATA_KEYS = new Set([
   'pettyCashState',
   'monthEndItems',
   'financeGpsActivities',
+  'financeGpsMonthlyActivities',
+  'financeGpsSettings',
   'financeGpsManagerNotes',
   'avatarGenders',
+  'quickLinks',
   'dashboardPreferences'
 ]);
 const SHARED_APP_DATA_KEYS = new Set([
   'pettyCashState',
   'monthEndItems',
   'financeGpsActivities',
+  'financeGpsMonthlyActivities',
+  'financeGpsSettings',
   'financeGpsManagerNotes',
-  'avatarGenders'
+  'avatarGenders',
+  'quickLinks'
 ]);
 const ACCOUNTS = [
   { id: 'rangika', empCode: 'FLI-FIN-001', email: 'rangikae@fli.lk' },
@@ -136,6 +148,9 @@ function requestBody(request) {
   if (typeof request.body === 'string') {
     if (Buffer.byteLength(request.body, 'utf8') > MAX_JSON_BYTES) {
       throw new ApiError(413, 'Request is too large.');
+    }
+    if (String(request.headers['content-type'] || '').includes('application/x-www-form-urlencoded')) {
+      return Object.fromEntries(new URLSearchParams(request.body));
     }
     try {
       return JSON.parse(request.body || '{}');
@@ -287,6 +302,52 @@ function normalizeAppDataValue(key, value, userId) {
     if (!Array.isArray(value)) throw new ApiError(400, 'Finance GPS activities must be a list.');
     return value;
   }
+  if (key === 'financeGpsMonthlyActivities') {
+    const priorities = ['P1', 'P2', 'P3', 'P4'];
+    const statuses = ['Not started', 'On track', 'At risk', 'Delayed', 'Completed'];
+    const frequencies = ['Daily', 'Weekly', 'Monthly', 'One-off', 'As per LRA schedule'];
+    const isNullableNumber = item => item === null || Number.isFinite(item);
+    if (!Array.isArray(value) || !value.every(activity =>
+      activity &&
+      typeof activity.ref === 'string' &&
+      priorities.includes(activity.p) &&
+      typeof activity.strategy === 'string' &&
+      typeof activity.activity === 'string' &&
+      typeof activity.owner === 'string' &&
+      frequencies.includes(activity.freq) &&
+      typeof activity.due === 'string' &&
+      typeof activity.kpi === 'string' &&
+      typeof activity.evidence === 'string' &&
+      Number.isFinite(activity.target) &&
+      ['%', 'LKR Mn', 'Count'].includes(activity.unit) &&
+      ['latest', 'cumulative', 'average'].includes(activity.calcMode) &&
+      ['dec', 'jan', 'feb', 'mar'].every(month => isNullableNumber(activity[month])) &&
+      statuses.includes(activity.status)
+    )) {
+      throw new ApiError(400, 'Finance GPS monthly activities have an invalid shape.');
+    }
+    return value;
+  }
+  if (key === 'financeGpsSettings') {
+    const priorities = ['P1', 'P2', 'P3', 'P4'];
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      Array.isArray(value) ||
+      !Array.isArray(value.customEmployees) ||
+      !value.customEmployees.every(name => typeof name === 'string') ||
+      !value.customStrategies ||
+      typeof value.customStrategies !== 'object' ||
+      Array.isArray(value.customStrategies) ||
+      !priorities.every(priority =>
+        Array.isArray(value.customStrategies[priority]) &&
+        value.customStrategies[priority].every(strategy => typeof strategy === 'string')
+      )
+    ) {
+      throw new ApiError(400, 'Finance GPS settings have an invalid shape.');
+    }
+    return value;
+  }
   if (key === 'financeGpsManagerNotes') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       throw new ApiError(400, 'Finance GPS review notes must be an object.');
@@ -307,6 +368,13 @@ function normalizeAppDataValue(key, value, userId) {
         typeof id === 'string' && allowed.has(gender)
       )
     );
+  }
+  if (key === 'quickLinks') {
+    try {
+      return sanitizeQuickLinks(value);
+    } catch (error) {
+      throw new ApiError(400, error.message);
+    }
   }
   if (key === 'dashboardPreferences') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -444,6 +512,24 @@ async function handleRequestWithDatabase(request, response, route, sql) {
     await handleLogin(sql, request, response);
     return;
   }
+  if (route === '/api/realtime/auth' && request.method === 'POST') {
+    if (!currentSession) {
+      jsonResponse(response, 401, { error: 'Sign in is required.' });
+      return;
+    }
+    const body = requestBody(request);
+    try {
+      const authorization = authorizeAppDataChannel(body.socket_id, body.channel_name);
+      jsonResponse(response, 200, authorization);
+    } catch (error) {
+      if (Number.isInteger(error?.status)) {
+        jsonResponse(response, error.status, { error: error.message });
+        return;
+      }
+      throw error;
+    }
+    return;
+  }
   if (route === '/api/auth/session' && request.method === 'GET') {
     if (!currentSession) {
       jsonResponse(response, 401, { error: 'Sign in is required.' }, {
@@ -562,7 +648,7 @@ async function handleRequestWithDatabase(request, response, route, sql) {
       if (row.data_key === 'pettyCashState' && currentSession.userId !== 'dinithi') continue;
       values[row.data_key] = JSON.parse(row.value_json);
     }
-    jsonResponse(response, 200, { values });
+    jsonResponse(response, 200, { values, realtime: getPusherStatus() });
     return;
   }
   if (route === '/api/app-data' && request.method === 'PUT') {
@@ -580,7 +666,7 @@ async function handleRequestWithDatabase(request, response, route, sql) {
       return;
     }
     if (
-      ['financeGpsActivities', 'financeGpsManagerNotes'].includes(body.key) &&
+      ['financeGpsActivities', 'financeGpsMonthlyActivities', 'financeGpsSettings', 'financeGpsManagerNotes'].includes(body.key) &&
       !canManageFacilities1414({ id: currentSession.userId, isSuperUser: currentSession.isSuperUser })
     ) {
       jsonResponse(response, 403, { error: 'You are not authorized to update Finance GPS data.' });
@@ -604,7 +690,14 @@ async function handleRequestWithDatabase(request, response, route, sql) {
           SET value_json = EXCLUDED.value_json, updated_at = EXCLUDED.updated_at
         `;
       }
-      jsonResponse(response, 200, { saved: true });
+      const realtime = SHARED_APP_DATA_KEYS.has(body.key)
+        ? await publishAppDataUpdate({
+          key: body.key,
+          actorId: currentSession.userId,
+          updatedAt
+        })
+        : { status: 'not_applicable' };
+      jsonResponse(response, 200, { saved: true, realtime });
       return;
     }
     if (!SHARED_APP_DATA_KEYS.has(body.key)) {
@@ -641,7 +734,12 @@ async function handleRequestWithDatabase(request, response, route, sql) {
         SET value_json = EXCLUDED.value_json, updated_at = EXCLUDED.updated_at
       `;
     }
-    jsonResponse(response, 200, { saved: true });
+    const realtime = await publishAppDataUpdate({
+      key: body.key,
+      actorId: currentSession.userId,
+      updatedAt
+    });
+    jsonResponse(response, 200, { saved: true, realtime });
     return;
   }
   jsonResponse(response, 404, { error: 'Not found.' });
@@ -649,7 +747,11 @@ async function handleRequestWithDatabase(request, response, route, sql) {
 
 export default async function handleVercelApi(request, response) {
   const route = new URL(request.url || '/', 'https://vercel.invalid').pathname;
-  if (!route.startsWith('/api/auth/') && route !== '/api/app-data') {
+  if (
+    !route.startsWith('/api/auth/') &&
+    route !== '/api/app-data' &&
+    route !== '/api/realtime/auth'
+  ) {
     jsonResponse(response, 404, { error: 'Not found.' });
     return;
   }

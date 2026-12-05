@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -69,6 +69,8 @@ import {
   createPettyCashTopUpRequest,
   reviewPettyCashTopUp,
   canViewMorningReadiness,
+  MAX_QUICK_LINKS,
+  sanitizeQuickLinks,
   sanitizeWidgetPreferences,
   canManageMonthEndItems,
   canManageFacilities1414,
@@ -88,7 +90,12 @@ import {
 } from './features/staff-directory/staffDirectoryModel.js';
 import FinanceGpsModule from './features/finance-gps/FinanceGpsModule.tsx';
 import PriorityProgressWidget from './features/finance-gps/PriorityProgressWidget.jsx';
-import { DEFAULT_ACTIVITIES as DEFAULT_FINANCE_GPS_ACTIVITIES } from './features/finance-gps/data/defaultGpsData.ts';
+import {
+  DEFAULT_ACTIVITIES as DEFAULT_FINANCE_GPS_ACTIVITIES,
+  DEFAULT_EMPLOYEES as DEFAULT_FINANCE_GPS_EMPLOYEES
+} from './features/finance-gps/data/defaultGpsData.ts';
+import { calcEmployeeAnalysis } from './features/finance-gps/utils/compliance.ts';
+import { getTopGpsPerformer } from './features/finance-gps/utils/leaderboard.js';
 import SuperUserConsole from './features/admin/SuperUserConsole.jsx';
 import CollectionPulseModule from './features/collectionpulse/CollectionPulseModule.tsx';
 import CollectionPulseSummaryWidget from './features/collectionpulse/CollectionPulseSummaryWidget.tsx';
@@ -98,6 +105,8 @@ import {
 } from './features/collectionpulse/utils/reportStorage.ts';
 import EmployeeAvatar from './features/profile/EmployeeAvatar.jsx';
 import { AVATAR_GENDER_OPTIONS } from './features/profile/employeeAvatar.js';
+import { PASTED_DAILY_QUOTES } from './dailyQuotes.js';
+import { createAppDataRealtimeClient } from './realtime.js';
 import './reminder.css';
 
 // ============================================================================
@@ -388,6 +397,7 @@ const BRAIN_COLOR_STYLES = {
 };
 
 const INITIAL_QUICK_LINKS = [
+  { id: 'ql-6', name: 'Snap Operations', desc: 'Operations portal', url: 'https://operations.snap.lk/', tag: 'Operations' },
   { id: 'ql-1', name: 'Fused Core System', desc: 'ERP & Core Ledger', url: 'https://fused.fli.lk/auth/login', tag: 'Core' },
   { id: 'ql-2', name: 'FLI Webmail', desc: 'Corporate Zimbra Mail', url: 'https://mail.fli.lk/?loginOp=logout', tag: 'Mail' },
   { id: 'ql-3', name: 'Wealth2 Portal', desc: 'Investment & FD Portal', url: 'https://wealth2.fli.lk/', tag: 'Wealth' },
@@ -417,6 +427,10 @@ const DAILY_QUOTES = [
   { text: 'Win together, grow together — every reconciliation balanced is a milestone earned.', author: 'Future Life Investments' },
   { text: 'Chase progress, not perfection. Small disciplined steps close every ledger cleanly.', author: 'FLI Our Pledge #2' },
   { text: 'See it, own it, solve it — proactive ownership turns routine entries into excellence.', author: 'FLI Our Pledge #4' }
+];
+const ALL_DAILY_QUOTES = [
+  ...DAILY_QUOTES,
+  ...PASTED_DAILY_QUOTES.map(text => ({ text, author: '' }))
 ];
 
 const REC_VARIANCE_TAGS = ['Matched', 'Timing Difference', 'Missing Slip', 'CRO / Bank Query'];
@@ -1091,15 +1105,19 @@ function FourStageBadge({ status }) {
 
 const PETTY_CASH_STORAGE_KEY = 'fli-petty-cash-state-v1';
 const MONTH_END_STORAGE_KEY = 'fli-month-end-items-v1';
-const FINANCE_GPS_STORAGE_KEY = 'fli-finance-gps-activities-v1';
+const FINANCE_GPS_STORAGE_KEY = 'fli-finance-gps-monthly-activities-v1';
+const FINANCE_GPS_SETTINGS_STORAGE_KEY = 'fli-finance-gps-settings-v1';
 const FINANCE_GPS_NOTES_STORAGE_KEY = 'fli-finance-gps-notes-v1';
 const USER_AVATAR_GENDER_STORAGE_KEY = 'fli-user-avatar-genders-v1';
+const QUICK_LINKS_STORAGE_KEY = 'fli-quick-links-v1';
 const APP_DATA_STORAGE_KEYS = {
   pettyCashState: PETTY_CASH_STORAGE_KEY,
   monthEndItems: MONTH_END_STORAGE_KEY,
-  financeGpsActivities: FINANCE_GPS_STORAGE_KEY,
+  financeGpsMonthlyActivities: FINANCE_GPS_STORAGE_KEY,
+  financeGpsSettings: FINANCE_GPS_SETTINGS_STORAGE_KEY,
   financeGpsManagerNotes: FINANCE_GPS_NOTES_STORAGE_KEY,
-  avatarGenders: USER_AVATAR_GENDER_STORAGE_KEY
+  avatarGenders: USER_AVATAR_GENDER_STORAGE_KEY,
+  quickLinks: QUICK_LINKS_STORAGE_KEY
 };
 
 function readStoredAppData(key) {
@@ -1110,6 +1128,17 @@ function readStoredAppData(key) {
   } catch (error) {
     console.error(`Unable to read saved application data (${key}).`, error);
     return null;
+  }
+}
+
+function loadQuickLinks() {
+  const saved = readStoredAppData(QUICK_LINKS_STORAGE_KEY);
+  if (saved === null) return sanitizeQuickLinks(INITIAL_QUICK_LINKS);
+  try {
+    return sanitizeQuickLinks(saved);
+  } catch (error) {
+    console.error('Unable to load saved Quick Access links.', error);
+    return sanitizeQuickLinks(INITIAL_QUICK_LINKS);
   }
 }
 
@@ -1139,36 +1168,94 @@ function getDefaultFinanceGpsActivities() {
   return DEFAULT_FINANCE_GPS_ACTIVITIES.map(activity => ({ ...activity }));
 }
 
+function isFinanceGpsActivity(activity) {
+  const priorities = ['P1', 'P2', 'P3', 'P4'];
+  const statuses = ['Not started', 'On track', 'At risk', 'Delayed', 'Completed'];
+  const frequencies = ['Daily', 'Weekly', 'Monthly', 'One-off', 'As per LRA schedule'];
+  return Boolean(
+    activity &&
+    typeof activity.ref === 'string' &&
+    priorities.includes(activity.p) &&
+    typeof activity.strategy === 'string' &&
+    typeof activity.activity === 'string' &&
+    typeof activity.owner === 'string' &&
+    frequencies.includes(activity.freq) &&
+    typeof activity.due === 'string' &&
+    typeof activity.kpi === 'string' &&
+    typeof activity.evidence === 'string' &&
+    Number.isFinite(activity.target) &&
+    ['%', 'LKR Mn', 'Count'].includes(activity.unit) &&
+    ['latest', 'cumulative', 'average'].includes(activity.calcMode) &&
+    ['dec', 'jan', 'feb', 'mar'].every(month =>
+      activity[month] === null || Number.isFinite(activity[month])
+    ) &&
+    statuses.includes(activity.status)
+  );
+}
+
 function loadFinanceGpsActivities() {
   if (typeof window === 'undefined') return getDefaultFinanceGpsActivities();
   try {
     const saved = window.localStorage.getItem(FINANCE_GPS_STORAGE_KEY);
     if (saved === null) return getDefaultFinanceGpsActivities();
     const activities = JSON.parse(saved);
-    const priorities = ['P1', 'P2', 'P3', 'P4'];
-    const statuses = ['Not started', 'On track', 'At risk', 'Delayed', 'Completed'];
-    const frequencies = ['Daily', 'Weekly', 'Monthly', 'One-off', 'As per LRA schedule'];
-    if (!Array.isArray(activities) || !activities.every(activity =>
-      activity &&
-      typeof activity.ref === 'string' &&
-      priorities.includes(activity.p) &&
-      typeof activity.strategy === 'string' &&
-      typeof activity.activity === 'string' &&
-      typeof activity.owner === 'string' &&
-      frequencies.includes(activity.freq) &&
-      statuses.includes(activity.status) &&
-      Number.isFinite(Number(activity.q3)) &&
-      Number.isFinite(Number(activity.q4))
-    )) {
+    if (!Array.isArray(activities) || !activities.every(isFinanceGpsActivity)) {
       throw new Error('Saved Finance GPS activity data has an invalid shape.');
     }
-    return activities.map(activity => ({
-      ...activity,
-      evidenceRef: typeof activity.evidenceRef === 'string' ? activity.evidenceRef : ''
-    }));
+    return activities;
   } catch (error) {
     console.error('Unable to load saved Finance GPS activities.', error);
     return getDefaultFinanceGpsActivities();
+  }
+}
+
+function getDefaultFinanceGpsSettings() {
+  return {
+    customEmployees: [...DEFAULT_FINANCE_GPS_EMPLOYEES],
+    customStrategies: { P1: [], P2: [], P3: [], P4: [] }
+  };
+}
+
+function normalizeFinanceGpsSettings(settings) {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+    throw new Error('Saved Finance GPS settings have an invalid shape.');
+  }
+  const priorities = ['P1', 'P2', 'P3', 'P4'];
+  if (
+    !Array.isArray(settings.customEmployees) ||
+    !settings.customEmployees.every(name => typeof name === 'string') ||
+    !settings.customStrategies ||
+    typeof settings.customStrategies !== 'object' ||
+    Array.isArray(settings.customStrategies)
+  ) {
+    throw new Error('Saved Finance GPS settings have an invalid shape.');
+  }
+  return {
+    customEmployees: settings.customEmployees.filter(name =>
+      name.trim() && !['nipuni', 'janaka'].includes(name.trim().toLowerCase())
+    ),
+    customStrategies: Object.fromEntries(
+      priorities.map(priority => {
+        const strategies = settings.customStrategies[priority] || [];
+        if (!Array.isArray(strategies) || !strategies.every(item => typeof item === 'string')) {
+          throw new Error('Saved Finance GPS strategies have an invalid shape.');
+        }
+        return [priority, strategies];
+      })
+    )
+  };
+}
+
+function loadFinanceGpsSettings() {
+  if (typeof window === 'undefined') return getDefaultFinanceGpsSettings();
+  try {
+    const saved = window.localStorage.getItem(FINANCE_GPS_SETTINGS_STORAGE_KEY);
+    return saved === null
+      ? getDefaultFinanceGpsSettings()
+      : normalizeFinanceGpsSettings(JSON.parse(saved));
+  } catch (error) {
+    console.error('Unable to load saved Finance GPS settings.', error);
+    return getDefaultFinanceGpsSettings();
   }
 }
 
@@ -1196,11 +1283,14 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState('');
   const [databaseSaveError, setDatabaseSaveError] = useState('');
+  const [realtimeError, setRealtimeError] = useState('');
+  const remoteAppDataValuesRef = useRef({});
   const [forcedPasswordChangeUserId, setForcedPasswordChangeUserId] = useState(null);
   const [appDataLoadedUserId, setAppDataLoadedUserId] = useState(null);
   const [darkMode, setDarkMode] = useState(false);
   const [eyeCareMode, setEyeCareMode] = useState(true);
   const [activeNav, setActiveNav] = useState('dashboard');
+  const [hydrationReminderDismissed, setHydrationReminderDismissed] = useState(false);
   const [isSidebarHovered, setIsSidebarHovered] = useState(false);
   const [isSidebarPinned, setIsSidebarPinned] = useState(false);
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
@@ -1237,6 +1327,7 @@ export default function App() {
 
   // Modals & Popovers
   const [showWelcomeModal, setShowWelcomeModal] = useState(false);
+  const [dailyQuote, setDailyQuote] = useState(ALL_DAILY_QUOTES[0]);
   const [showWifiPopover, setShowWifiPopover] = useState(false);
   const [showChatWidget, setShowChatWidget] = useState(false);
   const [toastMessage, setToastMessage] = useState(null);
@@ -1244,6 +1335,7 @@ export default function App() {
   // Tasks, Month-End & Reconciliations
   const [tasks, setTasks] = useState(INITIAL_TASKS);
   const [financeGpsActivities, setFinanceGpsActivities] = useState(loadFinanceGpsActivities);
+  const [financeGpsSettings, setFinanceGpsSettings] = useState(loadFinanceGpsSettings);
   const [financeGpsManagerNotes, setFinanceGpsManagerNotes] = useState(loadFinanceGpsNotes);
   const [collectionPulseReport, setCollectionPulseReport] = useState(null);
   const [monthEndItems, setMonthEndItems] = useState(() => {
@@ -1259,7 +1351,7 @@ export default function App() {
     }
   });
   const [bankRecs, setBankRecs] = useState(INITIAL_BANK_RECS);
-  const [quickLinks, setQuickLinks] = useState(INITIAL_QUICK_LINKS);
+  const [quickLinks, setQuickLinks] = useState(loadQuickLinks);
   const [pettyCashState, setPettyCashState] = useState(() => {
     const initial = createInitialPettyCashState();
     if (typeof window === 'undefined') return initial;
@@ -1418,12 +1510,13 @@ export default function App() {
     });
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error || 'Could not save application data to the server.');
+    return payload;
   }, []);
 
   const persistAppData = useCallback((key, value) => {
     if (key === 'pettyCashState' && currentUser && currentUser.id !== 'dinithi') return;
     if (
-      ['financeGpsActivities', 'financeGpsManagerNotes'].includes(key) &&
+      ['financeGpsMonthlyActivities', 'financeGpsSettings', 'financeGpsManagerNotes'].includes(key) &&
       currentUser &&
       !canManageFacilities1414(currentUser)
     ) return;
@@ -1443,9 +1536,24 @@ export default function App() {
         console.error(`Unable to save local cache (${storageKey}).`, error);
       }
     }
+    const remoteValue = remoteAppDataValuesRef.current[key];
+    if (remoteValue !== undefined) {
+      delete remoteAppDataValuesRef.current[key];
+      if (remoteValue === JSON.stringify(value)) return;
+    }
     if (!currentUser || appDataLoadedUserId !== currentUser.id) return;
     void saveAppDataToServer(key, value)
-      .then(() => setDatabaseSaveError(''))
+      .then(payload => {
+        setDatabaseSaveError('');
+        const status = payload.realtime?.status;
+        if (status === 'not_configured' || status === 'misconfigured') {
+          setRealtimeError(`Saved to the database, but live updates are not configured. Missing: ${payload.realtime.missingKeys.join(', ')}.`);
+        } else if (status === 'failed') {
+          setRealtimeError('Saved to the database, but Pusher could not send the live update. Check the Vercel function logs.');
+        } else if (status === 'published') {
+          setRealtimeError('');
+        }
+      })
       .catch(error => {
         console.error(`Unable to save ${key} to the server database.`, error);
         setDatabaseSaveError(error.message || `Unable to save ${key} to the server database.`);
@@ -1500,7 +1608,7 @@ export default function App() {
       if (key === 'pettyCashState' && userId !== 'dinithi') continue;
       if (key === 'monthEndItems' && !canManageMonthEndItems(actor)) continue;
       if (
-        ['financeGpsActivities', 'financeGpsManagerNotes'].includes(key) &&
+        ['financeGpsMonthlyActivities', 'financeGpsSettings', 'financeGpsManagerNotes'].includes(key) &&
         !canManageFacilities1414(actor)
       ) continue;
       const saveResponse = await fetch('/api/app-data', {
@@ -1530,11 +1638,37 @@ export default function App() {
     if (Array.isArray(values.monthEndItems)) {
       setMonthEndItems(sanitizeMonthEndItems(values.monthEndItems, INITIAL_MONTH_END_ITEMS));
     }
-    if (Array.isArray(values.financeGpsActivities)) {
-      setFinanceGpsActivities(values.financeGpsActivities);
+    if (values.financeGpsMonthlyActivities !== undefined) {
+      if (
+        Array.isArray(values.financeGpsMonthlyActivities) &&
+        values.financeGpsMonthlyActivities.every(isFinanceGpsActivity)
+      ) {
+        setFinanceGpsActivities(values.financeGpsMonthlyActivities);
+      } else {
+        console.error('Saved monthly Finance GPS activity data has an invalid shape.');
+        setFinanceGpsActivities(getDefaultFinanceGpsActivities());
+      }
+    }
+    if (values.financeGpsSettings !== undefined) {
+      try {
+        setFinanceGpsSettings(normalizeFinanceGpsSettings(values.financeGpsSettings));
+      } catch (error) {
+        console.error('Unable to load saved Finance GPS settings.', error);
+        setFinanceGpsSettings(getDefaultFinanceGpsSettings());
+      }
     }
     if (values.financeGpsManagerNotes && typeof values.financeGpsManagerNotes === 'object') {
       setFinanceGpsManagerNotes(values.financeGpsManagerNotes);
+    }
+    if (values.quickLinks !== undefined) {
+      try {
+        setQuickLinks(sanitizeQuickLinks(values.quickLinks));
+      } catch (error) {
+        console.error('Saved Quick Access links have an invalid shape.', error);
+        setQuickLinks(sanitizeQuickLinks(INITIAL_QUICK_LINKS));
+      }
+    } else {
+      setQuickLinks(sanitizeQuickLinks(INITIAL_QUICK_LINKS));
     }
     try {
       const savedReport = localStorage.getItem(getCollectionPulseStorageKey(userId));
@@ -1563,11 +1697,58 @@ export default function App() {
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     setDutyInRecords(previous => (previous[userId] ? previous : { ...previous, [userId]: timeStr }));
     setCurrentUserId(userId);
+    setDailyQuote(ALL_DAILY_QUOTES[Math.floor(Math.random() * ALL_DAILY_QUOTES.length)]);
     setForcedPasswordChangeUserId(null);
     setAuthError('');
     setActiveNav('dashboard');
     setShowWelcomeModal(true);
   }, []);
+
+  const refreshSharedAppDataKey = useCallback(async (key) => {
+    const response = await fetch('/api/app-data', { credentials: 'same-origin' });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || 'Could not refresh shared application data.');
+    const values = payload.values || {};
+    if (key === 'pettyCashState' && currentUserId === 'dinithi' && values.pettyCashState) {
+      const state = sanitizePettyCashState(values.pettyCashState);
+      remoteAppDataValuesRef.current[key] = JSON.stringify(state);
+      setPettyCashState(state);
+    } else if (key === 'monthEndItems' && Array.isArray(values.monthEndItems)) {
+      const items = sanitizeMonthEndItems(values.monthEndItems, INITIAL_MONTH_END_ITEMS);
+      remoteAppDataValuesRef.current[key] = JSON.stringify(items);
+      setMonthEndItems(items);
+    } else if (key === 'quickLinks' && Array.isArray(values.quickLinks)) {
+      const links = sanitizeQuickLinks(values.quickLinks);
+      remoteAppDataValuesRef.current[key] = JSON.stringify(links);
+      setQuickLinks(links);
+    } else if (
+      key === 'financeGpsMonthlyActivities' &&
+      Array.isArray(values.financeGpsMonthlyActivities) &&
+      values.financeGpsMonthlyActivities.every(isFinanceGpsActivity)
+    ) {
+      remoteAppDataValuesRef.current[key] = JSON.stringify(values.financeGpsMonthlyActivities);
+      setFinanceGpsActivities(values.financeGpsMonthlyActivities);
+    } else if (key === 'financeGpsSettings' && values.financeGpsSettings) {
+      const settings = normalizeFinanceGpsSettings(values.financeGpsSettings);
+      remoteAppDataValuesRef.current[key] = JSON.stringify(settings);
+      setFinanceGpsSettings(settings);
+    } else if (
+      key === 'financeGpsManagerNotes' &&
+      values.financeGpsManagerNotes &&
+      typeof values.financeGpsManagerNotes === 'object'
+    ) {
+      remoteAppDataValuesRef.current[key] = JSON.stringify(values.financeGpsManagerNotes);
+      setFinanceGpsManagerNotes(values.financeGpsManagerNotes);
+    } else if (key === 'avatarGenders' && values.avatarGenders) {
+      remoteAppDataValuesRef.current[key] = JSON.stringify(values.avatarGenders);
+      setUsers(previous => previous.map(user => ({
+        ...user,
+        gender: AVATAR_GENDER_OPTIONS.includes(values.avatarGenders[user.id])
+          ? values.avatarGenders[user.id]
+          : 'unspecified'
+      })));
+    }
+  }, [currentUserId]);
 
   const handleLogin = useCallback(async (identifier, password) => {
     const response = await fetch('/api/auth/login', {
@@ -1648,6 +1829,42 @@ export default function App() {
   }, [loadAppDataForUser]);
 
   useEffect(() => {
+    if (!currentUserId || appDataLoadedUserId !== currentUserId) return undefined;
+    const { client } = createAppDataRealtimeClient();
+    if (!client) return undefined;
+
+    const onConnectionStateChange = ({ current }) => {
+      if (current === 'connected') {
+        setRealtimeError('');
+      } else if (current === 'failed' || current === 'unavailable') {
+        setRealtimeError('Live updates are disconnected. Check the Pusher app configuration and network connection.');
+      }
+    };
+    const onSubscriptionError = () => {
+      setRealtimeError('Pusher could not authorize this live-update connection. Check the Vercel function logs.');
+    };
+    const channel = client.subscribe('private-app-data');
+    const onAppDataUpdated = event => {
+      if (typeof event?.key !== 'string') return;
+      void refreshSharedAppDataKey(event.key).catch(error => {
+        console.error('Unable to refresh application data after a live update:', error);
+        setRealtimeError(error.message || 'Unable to refresh data after a live update.');
+      });
+    };
+
+    client.connection.bind('state_change', onConnectionStateChange);
+    channel.bind('app-data.updated', onAppDataUpdated);
+    channel.bind('pusher:subscription_error', onSubscriptionError);
+    return () => {
+      client.connection.unbind('state_change', onConnectionStateChange);
+      channel.unbind('app-data.updated', onAppDataUpdated);
+      channel.unbind('pusher:subscription_error', onSubscriptionError);
+      client.unsubscribe('private-app-data');
+      client.disconnect();
+    };
+  }, [appDataLoadedUserId, currentUserId, refreshSharedAppDataKey]);
+
+  useEffect(() => {
     persistAppData('pettyCashState', pettyCashState);
   }, [pettyCashState, appDataLoadedUserId, currentUser, persistAppData]);
 
@@ -1656,8 +1873,16 @@ export default function App() {
   }, [monthEndItems, appDataLoadedUserId, currentUser, persistAppData]);
 
   useEffect(() => {
-    persistAppData('financeGpsActivities', financeGpsActivities);
+    persistAppData('quickLinks', quickLinks);
+  }, [quickLinks, appDataLoadedUserId, currentUser, persistAppData]);
+
+  useEffect(() => {
+    persistAppData('financeGpsMonthlyActivities', financeGpsActivities);
   }, [financeGpsActivities, appDataLoadedUserId, currentUser, persistAppData]);
+
+  useEffect(() => {
+    persistAppData('financeGpsSettings', financeGpsSettings);
+  }, [financeGpsSettings, appDataLoadedUserId, currentUser, persistAppData]);
 
   useEffect(() => {
     persistAppData('financeGpsManagerNotes', financeGpsManagerNotes);
@@ -1781,7 +2006,6 @@ export default function App() {
   const hour = nowTime.getHours();
   const timeGreeting = hour < 12 ? 'Good Morning' : hour < 17 ? 'Good Afternoon' : 'Good Evening';
   const formattedClock = nowTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const dailyQuote = DAILY_QUOTES[nowTime.getDate() % DAILY_QUOTES.length];
 
   const handleOpenDirectChat = colleagueId => {
     const colleague = users.find(user => user.id === colleagueId);
@@ -1894,24 +2118,31 @@ export default function App() {
     return { user: bestUser, avg: bestAvg > 0 ? bestAvg.toFixed(2) : '5.00' };
   };
 
-  // Most Efficient Employee Today (Highest % of completed KPIs + Bank Recs)
+  // Rank employees by their 1414 GPS target achievement.
   const getMostEfficientToday = () => {
-    let leader = users[0];
-    let highestPct = 0;
-    users.forEach(u => {
-      const uTasks = tasks.filter(t => t.userId === u.id && t.category === 'Daily');
-      const uRecs = bankRecs.filter(r => r.userId === u.id);
-      const total = uTasks.length + uRecs.length;
-      const done =
-        uTasks.filter(t => t.status === 'approved' || t.status === 'completed_pending_approval').length +
-        uRecs.filter(r => r.status === 'completed').length;
-      const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-      if (pct >= highestPct) {
-        highestPct = pct;
-        leader = u;
-      }
-    });
-    return { user: leader, pct: highestPct };
+    const leader = getTopGpsPerformer(
+      calcEmployeeAnalysis(financeGpsActivities, financeGpsSettings.customEmployees)
+    );
+
+    if (!leader) {
+      return {
+        user: { name: 'No GPS activity data', roleTitle: '1414 GPS' },
+        pct: 0,
+        achievedCount: 0,
+        total: 0
+      };
+    }
+
+    const user = users.find(candidate =>
+      candidate.id.toLowerCase() === leader.member.toLowerCase() ||
+      candidate.name.split(' ')[0].toLowerCase() === leader.member.toLowerCase()
+    );
+    return {
+      user: user || { name: leader.member, roleTitle: 'Finance GPS team member' },
+      pct: leader.avgAchievementPct,
+      achievedCount: leader.achievedCount,
+      total: leader.total
+    };
   };
 
   // Dinithi -> Shani Handover Acknowledgment
@@ -2366,6 +2597,11 @@ export default function App() {
             Server database save failed: {databaseSaveError}
           </div>
         )}
+        {realtimeError && (
+          <div role="alert" className="fixed top-44 right-5 z-50 max-w-md bg-amber-50 text-amber-900 border border-amber-300 px-4 py-3 rounded-2xl shadow-xl text-xs font-bold">
+            Live sync: {realtimeError}
+          </div>
+        )}
 
         {/* Dinithi -> Shani Handover Alert Banner for Shani */}
         {currentUser.id === 'shani' && !dinithiSlipsAcked && (
@@ -2404,9 +2640,21 @@ export default function App() {
               dailyQuote={dailyQuote}
               weatherInfo={weatherInfo}
               quickLinks={quickLinks}
-              onAddQuickLink={(ql) => setQuickLinks(prev => [...prev, ql])}
+              onAddQuickLink={link => setQuickLinks(previous => sanitizeQuickLinks([...previous, link]))}
+              onRemoveQuickLink={linkId => setQuickLinks(previous =>
+                previous.filter(link => link.id !== linkId)
+              )}
+              onMoveQuickLink={(linkId, direction) => setQuickLinks(previous => {
+                const index = previous.findIndex(link => link.id === linkId);
+                const nextIndex = index + direction;
+                if (index < 0 || nextIndex < 0 || nextIndex >= previous.length) return previous;
+                const next = [...previous];
+                [next[index], next[nextIndex]] = [next[nextIndex], next[index]];
+                return next;
+              })}
               tasks={tasks}
               financeGpsActivities={financeGpsActivities}
+              financeGpsSettings={financeGpsSettings}
               collectionPulseReport={collectionPulseReport}
               bankRecs={bankRecs}
               allocatedEntries={allocatedEntries}
@@ -2417,6 +2665,8 @@ export default function App() {
               calendarEvents={calendarEvents}
               onAddCalendarEvent={(ev) => setCalendarEvents(prev => [...prev, ev])}
               waterGlasses={waterGlassesByUser[currentUser.id] || 2}
+              hydrationReminderDismissed={hydrationReminderDismissed}
+              onDismissHydrationReminder={() => setHydrationReminderDismissed(true)}
               pettyCashJob={canViewPettyCash(currentUser)
                 ? getPettyCashFor(currentUser, pettyCashState.job)
                 : null}
@@ -2984,8 +3234,14 @@ export default function App() {
             <FinanceGpsModule
               activities={financeGpsActivities}
               onActivitiesChange={setFinanceGpsActivities}
-              managerNotes={financeGpsManagerNotes}
-              onManagerNotesChange={setFinanceGpsManagerNotes}
+              customEmployees={financeGpsSettings.customEmployees}
+              onCustomEmployeesChange={customEmployees =>
+                setFinanceGpsSettings(settings => ({ ...settings, customEmployees }))
+              }
+              customStrategies={financeGpsSettings.customStrategies}
+              onCustomStrategiesChange={customStrategies =>
+                setFinanceGpsSettings(settings => ({ ...settings, customStrategies }))
+              }
             />
           )}
 
@@ -2997,6 +3253,23 @@ export default function App() {
             />
           )}
         </main>
+        {!hydrationReminderDismissed && (
+          <div className="hydration-screen-track" role="status">
+            <div className="hydration-screen-walker">
+              <div className="hydration-screen-reminder-bubble border border-sky-200 bg-[#F0F7FB] text-[#34445A] shadow-md dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+                <span>Take a short walk, then drink some water!</span>
+                <button
+                  type="button"
+                  onClick={() => setHydrationReminderDismissed(true)}
+                  className="hydration-screen-reminder-dismiss self-start rounded-md border border-blue-200 bg-white px-2 py-1 text-[10px] font-bold text-blue-800 hover:bg-blue-50 dark:border-slate-600 dark:bg-slate-800 dark:text-blue-300 dark:hover:bg-slate-700"
+                >
+                  Remind me later
+                </button>
+              </div>
+              <WalkingReminderCharacter className="h-20 w-16 shrink-0" />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Bottom-Right Floating Instant Messenger Widget (Group & Individual 1-on-1) */}
@@ -3400,7 +3673,10 @@ function WelcomeBriefingModal({
           </p>
 
           <div className="mt-4 p-3 rounded-2xl bg-white/10 border border-white/15 text-xs italic text-amber-100">
-            “{dailyQuote.text}” — <span className="not-italic font-extrabold text-amber-300">{dailyQuote.author}</span>
+            “{dailyQuote.text}”
+            {dailyQuote.author && (
+              <> — <span className="not-italic font-extrabold text-amber-300">{dailyQuote.author}</span></>
+            )}
           </div>
         </div>
 
@@ -3473,8 +3749,11 @@ function BentoDashboardHub({
   weatherInfo,
   quickLinks,
   onAddQuickLink,
+  onRemoveQuickLink,
+  onMoveQuickLink,
   tasks,
   financeGpsActivities,
+  financeGpsSettings,
   collectionPulseReport,
   bankRecs,
   chatMessages,
@@ -3489,6 +3768,8 @@ function BentoDashboardHub({
   onAddCalendarEvent,
   waterGlasses,
   onAddWaterGlass,
+  hydrationReminderDismissed,
+  onDismissHydrationReminder,
   onNavigate,
   onOpenDirectChat,
   onAssignTask,
@@ -3497,10 +3778,11 @@ function BentoDashboardHub({
   onWidgetPreferencesChange
 }) {
   const [showAddLink, setShowAddLink] = useState(false);
+  const [isCustomizingQuickLinks, setIsCustomizingQuickLinks] = useState(false);
   const [newLinkName, setNewLinkName] = useState('');
   const [newLinkUrl, setNewLinkUrl] = useState('');
+  const [quickLinkError, setQuickLinkError] = useState('');
   const [showWidgetSettings, setShowWidgetSettings] = useState(false);
-  const [hydrationReminderDismissed, setHydrationReminderDismissed] = useState(false);
 
   // Monthly Calendar State
   const today = new Date();
@@ -3662,11 +3944,35 @@ function BentoDashboardHub({
             <Globe className="w-4 h-4 text-amber-500" />
             <span>Quick Access Corporate Portals</span>
           </div>
+          {isCustomizingQuickLinks && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddLink(!showAddLink);
+                setQuickLinkError('');
+              }}
+              disabled={quickLinks.length >= MAX_QUICK_LINKS}
+              title={quickLinks.length >= MAX_QUICK_LINKS ? `A maximum of ${MAX_QUICK_LINKS} links is allowed.` : undefined}
+              className="min-h-9 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[#0D2B5B] dark:text-slate-100 text-xs font-black shadow-sm hover:bg-blue-50 dark:hover:bg-slate-700 transition disabled:opacity-50"
+            >
+              {quickLinks.length >= MAX_QUICK_LINKS ? 'Link limit reached' : '+ Add Link'}
+            </button>
+          )}
           <button
-            onClick={() => setShowAddLink(!showAddLink)}
+            type="button"
+            aria-pressed={isCustomizingQuickLinks}
+            aria-expanded={isCustomizingQuickLinks}
+            aria-label={isCustomizingQuickLinks
+              ? 'Finish Quick Access customization'
+              : 'Customize Quick Access Corporate Portals'}
+            onClick={() => {
+              setIsCustomizingQuickLinks(previous => !previous);
+              setShowAddLink(false);
+              setQuickLinkError('');
+            }}
             className="min-h-9 px-3.5 py-2 rounded-xl border border-[#0D2B5B] bg-[#0D2B5B] text-amber-300 text-xs font-black shadow-sm hover:bg-[#153E82] transition"
           >
-            + Add Link
+            {isCustomizingQuickLinks ? 'Done' : 'Customize'}
           </button>
         </div>
 
@@ -3675,15 +3981,35 @@ function BentoDashboardHub({
             onSubmit={e => {
               e.preventDefault();
               if (!newLinkName.trim() || !newLinkUrl.trim()) return;
+              if (quickLinks.length >= MAX_QUICK_LINKS) {
+                setQuickLinkError(`You can add up to ${MAX_QUICK_LINKS} links.`);
+                return;
+              }
+              const enteredUrl = newLinkUrl.trim();
+              const candidateUrl = /^[a-z][a-z\d+.-]*:/i.test(enteredUrl)
+                ? enteredUrl
+                : `https://${enteredUrl}`;
+              let parsedUrl;
+              try {
+                parsedUrl = new URL(candidateUrl);
+              } catch {
+                setQuickLinkError('Enter a valid HTTP or HTTPS portal URL.');
+                return;
+              }
+              if (!['http:', 'https:'].includes(parsedUrl.protocol) || !parsedUrl.hostname) {
+                setQuickLinkError('Enter a valid HTTP or HTTPS portal URL.');
+                return;
+              }
               onAddQuickLink({
-                id: `ql-${Date.now()}`,
+                id: `ql-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                 name: newLinkName.trim(),
                 desc: 'Custom Portal',
-                url: newLinkUrl.startsWith('http') ? newLinkUrl.trim() : `https://${newLinkUrl.trim()}`,
+                url: parsedUrl.href,
                 tag: 'Custom'
               });
               setNewLinkName('');
               setNewLinkUrl('');
+              setQuickLinkError('');
               setShowAddLink(false);
               showToast('Quick link added!');
             }}
@@ -3694,6 +4020,8 @@ function BentoDashboardHub({
               placeholder="Portal Name"
               value={newLinkName}
               onChange={e => setNewLinkName(e.target.value)}
+              maxLength={80}
+              required
               className="px-3 py-1.5 rounded-xl border text-xs font-bold bg-transparent"
             />
             <input
@@ -3701,6 +4029,8 @@ function BentoDashboardHub({
               placeholder="https://..."
               value={newLinkUrl}
               onChange={e => setNewLinkUrl(e.target.value)}
+              maxLength={2048}
+              required
               className="flex-1 min-w-[200px] px-3 py-1.5 rounded-xl border text-xs font-bold bg-transparent"
             />
             <button type="submit" className="px-4 py-1.5 rounded-xl bg-[#0D2B5B] text-amber-300 text-xs font-extrabold">
@@ -3708,29 +4038,74 @@ function BentoDashboardHub({
             </button>
           </form>
         )}
+        {quickLinkError && (
+          <p role="alert" className="mb-3 text-xs font-bold text-rose-600 dark:text-rose-300">
+            {quickLinkError}
+          </p>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          {quickLinks.map(link => (
-            <a
+          {quickLinks.map((link, index) => (
+            <div
               key={link.id}
-              href={link.url}
-              target="_blank"
-              rel="noreferrer"
-              className={`group p-3.5 rounded-2xl border transition flex items-center justify-between hover:border-amber-400 ${
-                darkMode ? 'bg-slate-900/70 border-slate-800' : 'bg-[#F8FAFC] border-slate-200 hover:bg-white'
-              }`}
+              className="min-w-0"
             >
-              <div className="min-w-0">
-                <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-blue-50 text-[#0D2B5B] border border-blue-200/70">
-                  {link.tag}
-                </span>
-                <div className="font-extrabold text-xs mt-1.5 truncate group-hover:text-[#0D2B5B] dark:group-hover:text-amber-300">
-                  {link.name}
+              <a
+                href={link.url}
+                target="_blank"
+                rel="noreferrer"
+                className={`group p-3.5 rounded-2xl border transition flex items-center justify-between hover:border-amber-400 ${
+                  darkMode ? 'bg-slate-900/70 border-slate-800' : 'bg-[#F8FAFC] border-slate-200 hover:bg-white'
+                }`}
+              >
+                <div className="min-w-0">
+                  <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-blue-50 text-[#0D2B5B] border border-blue-200/70">
+                    {link.tag}
+                  </span>
+                  <div className="font-extrabold text-xs mt-1.5 truncate group-hover:text-[#0D2B5B] dark:group-hover:text-amber-300">
+                    {link.name}
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">{link.desc}</div>
                 </div>
-                <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">{link.desc}</div>
+                <ExternalLink className="w-4 h-4 opacity-40 group-hover:opacity-100 text-amber-500 shrink-0" />
+              </a>
+              {isCustomizingQuickLinks && (
+              <div className="mt-1 flex justify-end gap-1">
+                <button
+                  type="button"
+                  aria-label={`Move ${link.name} up`}
+                  title={`Move ${link.name} up`}
+                  disabled={index === 0}
+                  onClick={() => onMoveQuickLink(link.id, -1)}
+                  className="min-w-8 min-h-8 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[#0D2B5B] dark:text-slate-100 text-sm font-black hover:bg-blue-50 dark:hover:bg-slate-700 disabled:opacity-40"
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Move ${link.name} down`}
+                  title={`Move ${link.name} down`}
+                  disabled={index === quickLinks.length - 1}
+                  onClick={() => onMoveQuickLink(link.id, 1)}
+                  className="min-w-8 min-h-8 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-[#0D2B5B] dark:text-slate-100 text-sm font-black hover:bg-blue-50 dark:hover:bg-slate-700 disabled:opacity-40"
+                >
+                  ↓
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Remove ${link.name}`}
+                  title={`Remove ${link.name}`}
+                  onClick={() => {
+                    onRemoveQuickLink(link.id);
+                    showToast(`${link.name} removed from Quick Access.`);
+                  }}
+                  className="min-w-8 min-h-8 rounded-lg border border-rose-200 dark:border-rose-900 bg-white dark:bg-slate-800 text-rose-600 dark:text-rose-300 text-sm font-black hover:bg-rose-50 dark:hover:bg-rose-950"
+                >
+                  ×
+                </button>
               </div>
-              <ExternalLink className="w-4 h-4 opacity-40 group-hover:opacity-100 text-amber-500 shrink-0" />
-            </a>
+              )}
+            </div>
           ))}
         </div>
       </div>
@@ -3772,7 +4147,8 @@ function BentoDashboardHub({
 
       {widgetPreferences.visible.includes('finance-gps-summary') && (
         <PriorityProgressWidget
-          activities={financeGpsActivities}
+          gpsActivities={financeGpsActivities}
+          customStrategies={financeGpsSettings.customStrategies}
           cardSurface={cardSurface}
           widgetOrder={widgetOrder('finance-gps-summary')}
           onNavigate={onNavigate}
@@ -3805,7 +4181,10 @@ function BentoDashboardHub({
             {timeGreeting}, {currentUser.name}!
           </h1>
           <p className="text-xs sm:text-sm text-blue-100 italic">
-            “{dailyQuote.text}” <span className="not-italic font-extrabold text-amber-300">— {dailyQuote.author}</span>
+            “{dailyQuote.text}”
+            {dailyQuote.author && (
+              <span className="not-italic font-extrabold text-amber-300"> — {dailyQuote.author}</span>
+            )}
           </p>
         </div>
 
@@ -3944,12 +4323,14 @@ function BentoDashboardHub({
           <div>
             <div className="flex items-center justify-between mb-3">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-black uppercase">
-                <Activity className="w-3.5 h-3.5" /> Most Efficient Today
+                <Activity className="w-3.5 h-3.5" /> Most Efficient Today · 1414 GPS
               </span>
-              <span className="text-sm font-black text-emerald-600">{topEfficient.pct}% Done</span>
+              <span className="text-sm font-black text-emerald-600">{topEfficient.pct}% GPS</span>
             </div>
             <div className="font-black text-base">{topEfficient.user.name}</div>
-            <div className="text-xs text-slate-600 dark:text-slate-300 mb-3">{topEfficient.user.roleTitle}</div>
+            <div className="text-xs text-slate-600 dark:text-slate-300 mb-3">
+              {topEfficient.user.roleTitle} · GPS target achievement
+            </div>
             <div className="w-full h-3 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
               <div
                 style={{ width: `${topEfficient.pct}%` }}
@@ -3958,7 +4339,11 @@ function BentoDashboardHub({
             </div>
           </div>
           <div className="mt-3 text-[11px] text-slate-600 dark:text-slate-300 flex items-center justify-between">
-            <span>Your Daily Progress: {myPct}%</span>
+            <span>
+              {topEfficient.total > 0
+                ? `Achieved GPS activities: ${topEfficient.achievedCount}/${topEfficient.total}`
+                : 'No 1414 GPS activities assigned'}
+            </span>
             <button
               onClick={() => onNavigate('reports')}
               className="min-h-9 px-3 py-1.5 rounded-lg border border-blue-200 dark:border-slate-600 bg-blue-50 dark:bg-slate-800 text-[#0D2B5B] dark:text-amber-300 text-xs font-black hover:bg-blue-100 dark:hover:bg-slate-700 transition"
@@ -3987,7 +4372,7 @@ function BentoDashboardHub({
                 </p>
                 <button
                   type="button"
-                  onClick={() => setHydrationReminderDismissed(true)}
+                  onClick={onDismissHydrationReminder}
                   className="min-h-8 mt-1 px-2.5 rounded-lg border border-blue-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-[11px] font-extrabold text-blue-800 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-slate-700 transition"
                 >
                   Remind me later
@@ -4003,7 +4388,7 @@ function BentoDashboardHub({
               <button
                 onClick={() => {
                   onAddWaterGlass();
-                  setHydrationReminderDismissed(true);
+                  onDismissHydrationReminder();
                 }}
                 className="px-3.5 py-2 rounded-xl bg-blue-700 text-white text-xs font-extrabold hover:bg-blue-800 transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
               >
@@ -4181,16 +4566,6 @@ function BentoDashboardHub({
           </div>
         </div>
       </div>
-      )}
-      {widgetPreferences.visible.includes('recognition') && !hydrationReminderDismissed && (
-        <div className="hydration-screen-track" aria-hidden="true">
-          <div className="hydration-screen-walker">
-            <span className="hydration-screen-reminder-bubble border border-sky-200 bg-[#F0F7FB] text-[#34445A] shadow-md dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
-              Take a short walk, then drink some water!
-            </span>
-            <WalkingReminderCharacter className="h-20 w-16 shrink-0" />
-          </div>
-        </div>
       )}
     </div>
   );

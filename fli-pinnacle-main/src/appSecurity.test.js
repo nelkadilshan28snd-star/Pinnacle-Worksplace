@@ -11,6 +11,7 @@ import {
   canManageMonthEndItems,
   canManageFacilities1414,
   sanitizeMonthEndItems,
+  sanitizeQuickLinks,
   validateProfilePhoto,
   canEditProfile,
   createPettyCashPdf,
@@ -88,6 +89,36 @@ test('widget preferences never retain restricted widgets', () => {
   );
   assert.equal(prefs.visible.includes('petty-cash'), false);
   assert.equal(prefs.visible.includes('morning-readiness'), false);
+});
+
+test('quick links are normalized and accept only unique HTTP or HTTPS portals', () => {
+  assert.deepEqual(
+    sanitizeQuickLinks([{
+      id: ' operations ',
+      name: ' Operations ',
+      desc: ' Company portal ',
+      url: 'https://operations.snap.lk/',
+      tag: ' Work '
+    }]),
+    [{
+      id: 'operations',
+      name: 'Operations',
+      desc: 'Company portal',
+      url: 'https://operations.snap.lk/',
+      tag: 'Work'
+    }]
+  );
+  assert.throws(() => sanitizeQuickLinks([{
+    id: 'bad',
+    name: 'Unsafe',
+    desc: 'Invalid scheme',
+    url: 'javascript:alert(1)',
+    tag: 'Test'
+  }]), /HTTP or HTTPS/);
+  assert.throws(() => sanitizeQuickLinks([
+    { id: 'same', name: 'One', desc: 'First', url: 'https://one.example', tag: 'Test' },
+    { id: 'same', name: 'Two', desc: 'Second', url: 'https://two.example', tag: 'Test' }
+  ]), /HTTP or HTTPS/);
 });
 
 test('widget visibility and ordering preferences are preserved', () => {
