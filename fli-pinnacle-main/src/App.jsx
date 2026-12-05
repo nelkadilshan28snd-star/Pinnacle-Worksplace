@@ -92,7 +92,8 @@ import FinanceGpsModule from './features/finance-gps/FinanceGpsModule.tsx';
 import PriorityProgressWidget from './features/finance-gps/PriorityProgressWidget.jsx';
 import {
   DEFAULT_ACTIVITIES as DEFAULT_FINANCE_GPS_ACTIVITIES,
-  DEFAULT_EMPLOYEES as DEFAULT_FINANCE_GPS_EMPLOYEES
+  DEFAULT_EMPLOYEES as DEFAULT_FINANCE_GPS_EMPLOYEES,
+  FINANCE_GPS_PLAN_VERSION
 } from './features/finance-gps/data/defaultGpsData.ts';
 import { calcEmployeeAnalysis } from './features/finance-gps/utils/compliance.ts';
 import { getTopGpsPerformer } from './features/finance-gps/utils/leaderboard.js';
@@ -1179,6 +1180,7 @@ function isFinanceGpsActivity(activity) {
     typeof activity.strategy === 'string' &&
     typeof activity.activity === 'string' &&
     typeof activity.owner === 'string' &&
+    (activity.ownerDetail === undefined || typeof activity.ownerDetail === 'string') &&
     frequencies.includes(activity.freq) &&
     typeof activity.due === 'string' &&
     typeof activity.kpi === 'string' &&
@@ -1189,6 +1191,7 @@ function isFinanceGpsActivity(activity) {
     ['dec', 'jan', 'feb', 'mar'].every(month =>
       activity[month] === null || Number.isFinite(activity[month])
     ) &&
+    (activity.verified === undefined || typeof activity.verified === 'boolean') &&
     statuses.includes(activity.status)
   );
 }
@@ -1212,7 +1215,8 @@ function loadFinanceGpsActivities() {
 function getDefaultFinanceGpsSettings() {
   return {
     customEmployees: [...DEFAULT_FINANCE_GPS_EMPLOYEES],
-    customStrategies: { P1: [], P2: [], P3: [], P4: [] }
+    customStrategies: { P1: [], P2: [], P3: [], P4: [] },
+    planVersion: FINANCE_GPS_PLAN_VERSION
   };
 }
 
@@ -1242,7 +1246,10 @@ function normalizeFinanceGpsSettings(settings) {
         }
         return [priority, strategies];
       })
-    )
+    ),
+    planVersion: typeof settings.planVersion === 'string'
+      ? settings.planVersion
+      : undefined
   };
 }
 
@@ -1630,6 +1637,32 @@ export default function App() {
       values = refreshedPayload.values || {};
     }
 
+    const gpsStateKeys = [
+      'financeGpsMonthlyActivities',
+      'financeGpsSettings',
+      'financeGpsManagerNotes'
+    ];
+    const hasStoredGpsState = gpsStateKeys.some(key =>
+      Object.hasOwn(values, key) || legacyValues[key] !== null
+    );
+    const storedGpsSettings = values.financeGpsSettings || legacyValues.financeGpsSettings;
+    const storedGpsPlanVersion =
+      storedGpsSettings && typeof storedGpsSettings.planVersion === 'string'
+        ? storedGpsSettings.planVersion
+        : null;
+    const shouldResetGpsPlan =
+      hasStoredGpsState && storedGpsPlanVersion !== FINANCE_GPS_PLAN_VERSION;
+    if (shouldResetGpsPlan) {
+      console.info(
+        `Finance GPS data reset to final plan ${FINANCE_GPS_PLAN_VERSION}.`
+      );
+      showToast(
+        canManageFacilities1414(actor)
+          ? 'The final Finance GPS plan is loaded. Previous activities, settings, and manager notes were reset.'
+          : 'The final Finance GPS plan is loaded for viewing. A GPS manager must sign in to save the shared reset.'
+      );
+    }
+
     if (userId === 'dinithi' && values.pettyCashState) {
       setPettyCashState(sanitizePettyCashState(values.pettyCashState));
     } else if (userId !== 'dinithi') {
@@ -1638,27 +1671,33 @@ export default function App() {
     if (Array.isArray(values.monthEndItems)) {
       setMonthEndItems(sanitizeMonthEndItems(values.monthEndItems, INITIAL_MONTH_END_ITEMS));
     }
-    if (values.financeGpsMonthlyActivities !== undefined) {
-      if (
-        Array.isArray(values.financeGpsMonthlyActivities) &&
-        values.financeGpsMonthlyActivities.every(isFinanceGpsActivity)
-      ) {
-        setFinanceGpsActivities(values.financeGpsMonthlyActivities);
-      } else {
-        console.error('Saved monthly Finance GPS activity data has an invalid shape.');
-        setFinanceGpsActivities(getDefaultFinanceGpsActivities());
+    if (shouldResetGpsPlan) {
+      setFinanceGpsActivities(getDefaultFinanceGpsActivities());
+      setFinanceGpsSettings(getDefaultFinanceGpsSettings());
+      setFinanceGpsManagerNotes({});
+    } else {
+      if (values.financeGpsMonthlyActivities !== undefined) {
+        if (
+          Array.isArray(values.financeGpsMonthlyActivities) &&
+          values.financeGpsMonthlyActivities.every(isFinanceGpsActivity)
+        ) {
+          setFinanceGpsActivities(values.financeGpsMonthlyActivities);
+        } else {
+          console.error('Saved monthly Finance GPS activity data has an invalid shape.');
+          setFinanceGpsActivities(getDefaultFinanceGpsActivities());
+        }
       }
-    }
-    if (values.financeGpsSettings !== undefined) {
-      try {
-        setFinanceGpsSettings(normalizeFinanceGpsSettings(values.financeGpsSettings));
-      } catch (error) {
-        console.error('Unable to load saved Finance GPS settings.', error);
-        setFinanceGpsSettings(getDefaultFinanceGpsSettings());
+      if (values.financeGpsSettings !== undefined) {
+        try {
+          setFinanceGpsSettings(normalizeFinanceGpsSettings(values.financeGpsSettings));
+        } catch (error) {
+          console.error('Unable to load saved Finance GPS settings.', error);
+          setFinanceGpsSettings(getDefaultFinanceGpsSettings());
+        }
       }
-    }
-    if (values.financeGpsManagerNotes && typeof values.financeGpsManagerNotes === 'object') {
-      setFinanceGpsManagerNotes(values.financeGpsManagerNotes);
+      if (values.financeGpsManagerNotes && typeof values.financeGpsManagerNotes === 'object') {
+        setFinanceGpsManagerNotes(values.financeGpsManagerNotes);
+      }
     }
     if (values.quickLinks !== undefined) {
       try {
@@ -1702,7 +1741,7 @@ export default function App() {
     setAuthError('');
     setActiveNav('dashboard');
     setShowWelcomeModal(true);
-  }, []);
+  }, [showToast]);
 
   const refreshSharedAppDataKey = useCallback(async (key) => {
     const response = await fetch('/api/app-data', { credentials: 'same-origin' });
@@ -3242,6 +3281,12 @@ export default function App() {
               onCustomStrategiesChange={customStrategies =>
                 setFinanceGpsSettings(settings => ({ ...settings, customStrategies }))
               }
+              managerNotes={financeGpsManagerNotes}
+              onManagerNoteChange={(member, note) =>
+                setFinanceGpsManagerNotes(previous => ({ ...previous, [member]: note }))
+              }
+              onManagerNotesChange={setFinanceGpsManagerNotes}
+              canManageData={canManageFacilities1414(currentUser)}
             />
           )}
 

@@ -314,6 +314,7 @@ function normalizeAppDataValue(key, value, userId) {
       typeof activity.strategy === 'string' &&
       typeof activity.activity === 'string' &&
       typeof activity.owner === 'string' &&
+      (activity.ownerDetail === undefined || typeof activity.ownerDetail === 'string') &&
       frequencies.includes(activity.freq) &&
       typeof activity.due === 'string' &&
       typeof activity.kpi === 'string' &&
@@ -322,6 +323,7 @@ function normalizeAppDataValue(key, value, userId) {
       ['%', 'LKR Mn', 'Count'].includes(activity.unit) &&
       ['latest', 'cumulative', 'average'].includes(activity.calcMode) &&
       ['dec', 'jan', 'feb', 'mar'].every(month => isNullableNumber(activity[month])) &&
+      (activity.verified === undefined || typeof activity.verified === 'boolean') &&
       statuses.includes(activity.status)
     )) {
       throw new ApiError(400, 'Finance GPS monthly activities have an invalid shape.');
@@ -339,6 +341,9 @@ function normalizeAppDataValue(key, value, userId) {
       !value.customStrategies ||
       typeof value.customStrategies !== 'object' ||
       Array.isArray(value.customStrategies) ||
+      (value.planVersion !== undefined &&
+        value.planVersion !== null &&
+        typeof value.planVersion !== 'string') ||
       !priorities.every(priority =>
         Array.isArray(value.customStrategies[priority]) &&
         value.customStrategies[priority].every(strategy => typeof strategy === 'string')

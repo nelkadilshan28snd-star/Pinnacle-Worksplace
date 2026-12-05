@@ -21,12 +21,14 @@ import {
 interface ReportsCenterViewProps {
   activities: GpsActivity[];
   customEmployees: string[];
+  managerNotes: Record<string, string>;
   onImportActivities: (nextActivities: GpsActivity[]) => void;
 }
 
 export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({
   activities,
   customEmployees,
+  managerNotes,
   onImportActivities,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -185,14 +187,18 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({
                   </span>
                 </div>
                 <p className="text-xs text-slate-600 mt-1">
-                  Summary across all {members.length} active employees showing workload counts, Target Achievement %, Remaining Gap %, and Risk Rating.
+                  Summary across all {members.length} active employees with workload, GPS achievement, evidence rate, weighted compliance score, strategy rating, and manager review notes.
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() =>
-                    exportDeptComplianceExcel(activities, customEmployees)
+                    exportDeptComplianceExcel(
+                      activities,
+                      customEmployees,
+                      managerNotes
+                    )
                   }
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 rounded-md hover:bg-emerald-800 transition-colors cursor-pointer whitespace-nowrap"
                 >
@@ -202,7 +208,11 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({
                 <button
                   type="button"
                   onClick={() =>
-                    exportDeptComplianceCSV(activities, customEmployees)
+                    exportDeptComplianceCSV(
+                      activities,
+                      customEmployees,
+                      managerNotes
+                    )
                   }
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
                 >

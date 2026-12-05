@@ -428,6 +428,7 @@ test('Super User can reset employee passwords and reset users must change them a
         strategy: 'Daily collection',
         activity: 'Track collections',
         owner: 'Kanishka',
+        ownerDetail: 'Kanishka with the accounts team',
         freq: 'Daily',
         due: '2027-03-31',
         kpi: 'Collection ratio',
@@ -439,7 +440,8 @@ test('Super User can reset employee passwords and reset users must change them a
         jan: null,
         feb: null,
         mar: null,
-        status: 'On track'
+        status: 'On track',
+        verified: false
       }]
     }
   });
@@ -455,6 +457,35 @@ test('Super User can reset employee passwords and reset users must change them a
   });
   assert.equal(invalidGpsMonthlyWrite.response.status, 400);
 
+  const invalidGpsEvidenceWrite = await request(app.baseUrl, '/api/app-data', {
+    method: 'PUT',
+    cookie: superuser.cookie,
+    body: {
+      key: 'financeGpsMonthlyActivities',
+      value: [{
+        ref: '1.1.1',
+        p: 'P1',
+        strategy: 'Daily collection',
+        activity: 'Track collections',
+        owner: 'Kanishka',
+        freq: 'Daily',
+        due: '2027-03-31',
+        kpi: 'Collection ratio',
+        evidence: 'Daily report',
+        target: 70,
+        unit: '%',
+        calcMode: 'average',
+        dec: null,
+        jan: null,
+        feb: null,
+        mar: null,
+        status: 'On track',
+        verified: 'yes'
+      }]
+    }
+  });
+  assert.equal(invalidGpsEvidenceWrite.response.status, 400);
+
   const gpsSettingsWrite = await request(app.baseUrl, '/api/app-data', {
     method: 'PUT',
     cookie: superuser.cookie,
@@ -462,7 +493,8 @@ test('Super User can reset employee passwords and reset users must change them a
       key: 'financeGpsSettings',
       value: {
         customEmployees: ['Kanishka'],
-        customStrategies: { P1: [], P2: [], P3: [], P4: [] }
+        customStrategies: { P1: [], P2: [], P3: [], P4: [] },
+        planVersion: 'fy-2026-27-final-v1'
       }
     }
   });

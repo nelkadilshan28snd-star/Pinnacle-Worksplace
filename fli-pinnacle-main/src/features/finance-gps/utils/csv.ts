@@ -13,6 +13,7 @@ import {
   formatFigure,
   splitOwners,
 } from './compliance';
+import { calculateStrategyComplianceRatings } from './strategyCompliance.js';
 
 function escapeCsvCell(value: unknown): string {
   const str = String(value ?? '');
@@ -54,6 +55,7 @@ function buildMasterRows(activities: GpsActivity[]): unknown[][] {
     'Strategy',
     'Activity Description',
     'Person Responsible',
+    'Owner Detail',
     'Frequency',
     'Date of Completion',
     'Measure / Target (KPI)',
@@ -68,6 +70,7 @@ function buildMasterRows(activities: GpsActivity[]): unknown[][] {
     'Remaining Gap',
     'Risk Level',
     'Status',
+    'Evidence Verified',
   ];
 
   return [
@@ -80,6 +83,7 @@ function buildMasterRows(activities: GpsActivity[]): unknown[][] {
         a.strategy,
         a.activity,
         a.owner,
+        a.ownerDetail ?? '',
         a.freq,
         a.due,
         a.kpi,
@@ -94,6 +98,7 @@ function buildMasterRows(activities: GpsActivity[]): unknown[][] {
         an.remaining,
         an.riskLevel,
         a.status,
+        a.verified === true ? 'Yes' : 'No',
       ];
     }),
   ];
@@ -112,11 +117,20 @@ export function exportGPSReportExcel(activities: GpsActivity[]): void {
   ]);
 }
 
-export function exportDeptComplianceExcel(
+function buildDeptComplianceRows(
   activities: GpsActivity[],
-  customEmployees: string[]
-): void {
+  customEmployees: string[],
+  managerNotes: Record<string, string>
+): unknown[][] {
   const list = calcEmployeeAnalysis(activities, customEmployees);
+  const ratings = calculateStrategyComplianceRatings(
+    activities,
+    list.map((employee) => employee.member),
+    (activity) => analyzeActivity(activity).clampedPct
+  );
+  const ratingsByMember = new Map(
+    ratings.map((rating) => [rating.member, rating])
+  );
   const header = [
     'Employee',
     'Assigned Activities',
@@ -128,22 +142,41 @@ export function exportDeptComplianceExcel(
     'Target Achievement %',
     'Remaining Gap %',
     'Risk Level',
+    'Evidence Verified %',
+    'Compliance Score',
+    'Strategy Rating',
+    'Manager Review Note',
   ];
-  const rows = [
+  return [
     header,
-    ...list.map((e) => [
-      e.member,
-      e.total,
-      e.daily,
-      e.weekly,
-      e.monthly,
-      e.oneoff,
-      e.achievedCount,
-      `${e.avgAchievementPct}%`,
-      `${e.riskPct}%`,
-      e.riskLevel,
-    ]),
+    ...list.map((employee) => {
+      const rating = ratingsByMember.get(employee.member);
+      return [
+        employee.member,
+        employee.total,
+        employee.daily,
+        employee.weekly,
+        employee.monthly,
+        employee.oneoff,
+        employee.achievedCount,
+        `${employee.avgAchievementPct}%`,
+        `${employee.riskPct}%`,
+        employee.riskLevel,
+        `${rating?.evidenceRate ?? 0}%`,
+        `${rating?.score ?? 0}%`,
+        rating ? `${rating.grade} — ${rating.label}` : 'C — Action Required',
+        managerNotes[employee.member] ?? '',
+      ];
+    }),
   ];
+}
+
+export function exportDeptComplianceExcel(
+  activities: GpsActivity[],
+  customEmployees: string[],
+  managerNotes: Record<string, string> = {}
+): void {
+  const rows = buildDeptComplianceRows(activities, customEmployees, managerNotes);
   downloadExcelSheet('Finance_Dept_Strategy_Compliance_Summary_2026-27.xlsx', [
     { name: 'Dept Compliance Summary', rows },
   ]);
@@ -151,37 +184,13 @@ export function exportDeptComplianceExcel(
 
 export function exportDeptComplianceCSV(
   activities: GpsActivity[],
-  customEmployees: string[]
+  customEmployees: string[],
+  managerNotes: Record<string, string> = {}
 ): void {
-  const list = calcEmployeeAnalysis(activities, customEmployees);
-  const header = [
-    'Employee',
-    'Assigned Activities',
-    'Daily',
-    'Weekly',
-    'Monthly',
-    'One-off / LRA',
-    'Achieved Count',
-    'Target Achievement %',
-    'Remaining Gap %',
-    'Risk Level',
-  ];
-  const rows = [
-    header,
-    ...list.map((e) => [
-      e.member,
-      e.total,
-      e.daily,
-      e.weekly,
-      e.monthly,
-      e.oneoff,
-      e.achievedCount,
-      `${e.avgAchievementPct}%`,
-      `${e.riskPct}%`,
-      e.riskLevel,
-    ]),
-  ];
-  downloadCsv('Finance_Dept_Strategy_Compliance_Summary_2026-27.csv', rows);
+  downloadCsv(
+    'Finance_Dept_Strategy_Compliance_Summary_2026-27.csv',
+    buildDeptComplianceRows(activities, customEmployees, managerNotes)
+  );
 }
 
 export function exportMemberExcel(
@@ -412,6 +421,13 @@ function parseNullableNumber(raw: unknown): number | null {
   return Number.isNaN(n) ? null : Math.max(0, n);
 }
 
+function parseNullableBoolean(raw: unknown): boolean | null {
+  const value = String(raw ?? '').trim().toLowerCase();
+  if (['true', 'yes', 'y', '1', 'verified'].includes(value)) return true;
+  if (['false', 'no', 'n', '0', 'unverified'].includes(value)) return false;
+  return null;
+}
+
 function normalizeStatus(
   raw: unknown,
   fallback: ActivityStatus
@@ -485,6 +501,9 @@ export async function importGPSCSVFile(
     feb: header.findIndex((h) => h.startsWith('feb')),
     mar: header.findIndex((h) => h.startsWith('mar')),
     status: header.findIndex((h) => h === 'status' || h.includes('status')),
+    verified: header.findIndex(
+      (h) => h === 'evidence verified' || h === 'verified'
+    ),
   };
 
   if (colIdx.ref === -1) colIdx.ref = 0;
@@ -527,6 +546,10 @@ export async function importGPSCSVFile(
     }
     if (colIdx.status !== -1) {
       targetItem.status = normalizeStatus(cols[colIdx.status], targetItem.status);
+    }
+    if (colIdx.verified !== -1) {
+      const verified = parseNullableBoolean(cols[colIdx.verified]);
+      if (verified !== null) targetItem.verified = verified;
     }
 
     updatedCount++;

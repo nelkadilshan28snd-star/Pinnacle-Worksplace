@@ -30,6 +30,7 @@ export interface GpsActivity {
   strategy: string;
   activity: string;
   owner: string;
+  ownerDetail?: string;
   freq: FrequencyType;
   due: string;
   kpi: string;
@@ -42,6 +43,7 @@ export interface GpsActivity {
   feb: number | null;
   mar: number | null;
   status: ActivityStatus;
+  verified?: boolean;
 }
 
 export interface PriorityMeta {

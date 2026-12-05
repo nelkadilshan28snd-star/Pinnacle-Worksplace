@@ -43,6 +43,7 @@ interface MasterTableViewProps {
   onAddEmployee: (name: string) => void;
   onAddStrategy: (priority: PriorityCode, strategy: string) => void;
   onResetDefault: () => void;
+  canManageData: boolean;
 }
 
 export const MasterTableView: React.FC<MasterTableViewProps> = ({
@@ -57,6 +58,7 @@ export const MasterTableView: React.FC<MasterTableViewProps> = ({
   onAddEmployee,
   onAddStrategy,
   onResetDefault,
+  canManageData,
 }) => {
   const [showAddForm, setShowAddForm] = useState(false);
   const [showAddEmployee, setShowAddEmployee] = useState(false);
@@ -125,6 +127,7 @@ export const MasterTableView: React.FC<MasterTableViewProps> = ({
           a.strategy,
           a.activity,
           a.owner,
+          a.ownerDetail,
           a.kpi,
           a.evidence,
         ]
@@ -812,6 +815,9 @@ export const MasterTableView: React.FC<MasterTableViewProps> = ({
                     Person Responsible
                   </th>
                   <th className="py-2.5 px-3 font-semibold whitespace-nowrap">
+                    Evidence Verified
+                  </th>
+                  <th className="py-2.5 px-3 font-semibold whitespace-nowrap">
                     Freq / Due
                   </th>
                   <th className="py-2.5 px-3 font-semibold min-w-[155px]">
@@ -866,7 +872,19 @@ export const MasterTableView: React.FC<MasterTableViewProps> = ({
                         {a.activity}
                       </td>
                       <td className="py-2.5 px-3 font-medium text-slate-900">
-                        {a.owner}
+                        {a.ownerDetail || a.owner}
+                      </td>
+                      <td className="py-2.5 px-3 text-center">
+                        <input
+                          type="checkbox"
+                          aria-label={`Evidence verified for ${a.ref}`}
+                          checked={a.verified === true}
+                          disabled={!canManageData}
+                          onChange={(e) =>
+                            onUpdateActivity(a.ref, { verified: e.target.checked })
+                          }
+                          className="h-4 w-4 accent-emerald-700 disabled:cursor-not-allowed"
+                        />
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
                         <div className="font-medium text-slate-800">

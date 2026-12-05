@@ -23,6 +23,7 @@ import {
   calcStatusBreakdown,
   formatFigure,
 } from '../utils/compliance';
+import { calculateStrategyComplianceRatings } from '../utils/strategyCompliance.js';
 import { DonutChart, DonutSegment } from './DonutChart';
 import { RiskIndicator, StatusIndicator } from './StatusAndGrade';
 
@@ -36,6 +37,9 @@ interface DashboardViewProps {
     status?: ActivityStatus | 'ALL';
   }) => void;
   onAddEmployee: (name: string) => void;
+  managerNotes: Record<string, string>;
+  onManagerNoteChange: (member: string, note: string) => void;
+  canManageData: boolean;
 }
 
 const STATUS_COLORS: Record<ActivityStatus, string> = {
@@ -59,6 +63,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   customStrategies,
   onNavigateToMaster,
   onAddEmployee,
+  managerNotes,
+  onManagerNoteChange,
+  canManageData,
 }) => {
   const [focus, setFocus] = useState<DashboardFocus>('goal');
   const [selectedStrategyKey, setSelectedStrategyKey] = useState<string | null>(
@@ -86,6 +93,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const employeeAnalysis = useMemo(
     () => calcEmployeeAnalysis(activities, customEmployees),
     [activities, customEmployees]
+  );
+
+  const strategyComplianceRatings = useMemo(
+    () =>
+      calculateStrategyComplianceRatings(
+        activities,
+        employeeAnalysis.map((employee) => employee.member),
+        (activity) => analyzeActivity(activity).clampedPct
+      ),
+    [activities, employeeAnalysis]
   );
 
   const statusBreakdown = useMemo(
@@ -1057,7 +1074,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           </div>
                         </td>
                         <td className="py-2.5 px-3 text-slate-700 font-medium">
-                          {a.owner}
+                          {a.ownerDetail || a.owner}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
                           {formatFigure(a.target, a.unit)}
@@ -1095,6 +1112,121 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </section>
         </div>
       )}
+
+      <section className="bg-white border border-slate-200 rounded-lg p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              Employee Strategy Compliance Rating
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Score = 50% execution status + 30% Dec–Mar GPS achievement + 20%
+              evidence verified.
+            </p>
+          </div>
+          <span className="text-xs text-slate-500">
+            Evidence verification and manager notes are available to GPS managers.
+          </span>
+        </div>
+
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full min-w-[980px] text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-[#0F2942] text-white">
+                <th className="py-2.5 px-3 font-semibold">Employee</th>
+                <th className="py-2.5 px-3 font-semibold text-right">
+                  Activities
+                </th>
+                <th className="py-2.5 px-3 font-semibold text-right">
+                  Completed
+                </th>
+                <th className="py-2.5 px-3 font-semibold text-right">
+                  Avg. GPS Progress
+                </th>
+                <th className="py-2.5 px-3 font-semibold text-right">
+                  Evidence Rate
+                </th>
+                <th className="py-2.5 px-3 font-semibold text-right">
+                  Compliance Score
+                </th>
+                <th className="py-2.5 px-3 font-semibold">Strategy Rating</th>
+                <th className="py-2.5 px-3 font-semibold min-w-[190px]">
+                  Manager Review Note
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {strategyComplianceRatings
+                .slice()
+                .sort(
+                  (a, b) =>
+                    b.score - a.score || a.member.localeCompare(b.member)
+                )
+                .map((rating) => (
+                  <tr key={rating.member} className="hover:bg-slate-50">
+                    <td className="py-2.5 px-3 font-semibold">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onNavigateToMaster({ member: rating.member })
+                        }
+                        className="text-[#1E3A8A] hover:underline"
+                      >
+                        {rating.member}
+                      </button>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                      {rating.total}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                      {rating.completed} / {rating.total}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                      {rating.avgProgress}%
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                      {rating.evidenceRate}%
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums">
+                      {rating.score}%
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <span
+                        className={`inline-flex rounded-full px-2 py-1 font-semibold ${
+                          rating.grade === 'A+' || rating.grade === 'A'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : rating.grade === 'B'
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {rating.grade} — {rating.label}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <input
+                        type="text"
+                        key={`${rating.member}:${managerNotes[rating.member] || ''}`}
+                        aria-label={`Manager review note for ${rating.member}`}
+                        maxLength={5000}
+                        defaultValue={managerNotes[rating.member] || ''}
+                        placeholder="Add manager remark..."
+                        disabled={!canManageData}
+                        onBlur={(event) => {
+                          const note = event.currentTarget.value;
+                          if (note !== (managerNotes[rating.member] || '')) {
+                            onManagerNoteChange(rating.member, note);
+                          }
+                        }}
+                        className="w-full min-w-[180px] rounded border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 disabled:bg-slate-50 disabled:text-slate-500"
+                      />
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
     </div>
   );
 };

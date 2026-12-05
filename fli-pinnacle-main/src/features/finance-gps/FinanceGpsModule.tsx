@@ -37,6 +37,10 @@ interface FinanceGpsModuleProps {
   onCustomStrategiesChange: (
     strategies: Record<PriorityCode, string[]>
   ) => void;
+  managerNotes: Record<string, string>;
+  onManagerNoteChange: (member: string, note: string) => void;
+  onManagerNotesChange: (notes: Record<string, string>) => void;
+  canManageData: boolean;
 }
 
 export default function FinanceGpsModule({
@@ -46,6 +50,10 @@ export default function FinanceGpsModule({
   onCustomEmployeesChange,
   customStrategies,
   onCustomStrategiesChange,
+  managerNotes,
+  onManagerNoteChange,
+  onManagerNotesChange,
+  canManageData,
 }: FinanceGpsModuleProps) {
   const [activeTab, setActiveTab] = useState<TabKey>('dashboard');
   const [masterFilters, setMasterFilters] = useState<MasterFilters>({
@@ -92,6 +100,7 @@ export default function FinanceGpsModule({
     onActivitiesChange(DEFAULT_ACTIVITIES.map((activity) => ({ ...activity })));
     onCustomEmployees([...DEFAULT_EMPLOYEES]);
     onCustomStrategies({ ...EMPTY_CUSTOM_STRATEGIES });
+    onManagerNotesChange({});
   };
 
   const handleNavigateToMaster = (filter?: {
@@ -159,6 +168,9 @@ export default function FinanceGpsModule({
           customStrategies={customStrategies}
           onNavigateToMaster={handleNavigateToMaster}
           onAddEmployee={handleAddEmployee}
+          managerNotes={managerNotes}
+          onManagerNoteChange={onManagerNoteChange}
+          canManageData={canManageData}
         />
       )}
 
@@ -179,6 +191,7 @@ export default function FinanceGpsModule({
           onAddEmployee={handleAddEmployee}
           onAddStrategy={handleAddStrategy}
           onResetDefault={handleResetDefault}
+          canManageData={canManageData}
         />
       )}
 
@@ -186,6 +199,7 @@ export default function FinanceGpsModule({
         <ReportsCenterView
           activities={activities}
           customEmployees={customEmployees}
+          managerNotes={managerNotes}
           onImportActivities={onActivitiesChange}
         />
       )}
